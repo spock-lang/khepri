@@ -550,9 +550,9 @@ update_keep_while_conds_revidx(
         false ->
             update_keep_while_conds_revidx_v0(Tree, Watcher, KeepWhile)
     end;
-update_keep_while_conds_revidx(Tree, _Watcher, KeepWhile)
+update_keep_while_conds_revidx(Tree, Watcher, KeepWhile)
   when is_pid(KeepWhile) ->
-    Tree.
+    update_keep_while_conds_revidx(Tree, Watcher, #{}).
 
 is_v1_keep_while_conds_revidx(KeepWhileCondsRevIdx) ->
     khepri_prefix_tree:is_prefix_tree(KeepWhileCondsRevIdx).
