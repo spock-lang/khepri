@@ -810,44 +810,84 @@ maybe_add_delete_reason_prop(NodeProps, _TreeOptions, _DeleteReason) ->
 
 insert_or_update_node(
   Tree, PathPattern, Payload, #{keep_while := KeepWhile}, TreeOptions) ->
-    Fun = fun(Path, Node, {_, _, Result}) ->
+    Fun = fun(Path, Node, Result) ->
                   Ret = insert_or_update_node_cb(
                           Path, Node, Payload, TreeOptions, Result),
                   case Ret of
-                      {ok, Node1, Result1} when Result1 =/= #{} ->
-                          KWMet = is_keep_while_met_at_insert_time(
-                                    Tree, Path, Node, KeepWhile),
-                          case KWMet of
-                              true ->
-                                  {ok, Node1, {updated, Path, Result1}};
-                              {false, Reason} ->
-                                  %% The keep_while condition is not met. We
-                                  %% can't insert the node and return an
-                                  %% error instead.
-                                  NodeName = case Path of
-                                                 [] -> ?KHEPRI_ROOT_NODE;
-                                                 _  -> lists:last(Path)
-                                             end,
-                                  Reason1 = ?khepri_error(
-                                               keep_while_conditions_not_met,
-                                               #{node_name => NodeName,
-                                                 node_path => Path,
-                                                 keep_while_reason => Reason}),
-                                  {error, Reason1}
-                          end;
                       {ok, Node1, Result1} ->
-                          {ok, Node1, {updated, Path, Result1}};
+                          IsTarget = not maps:is_key(Path, Result) andalso
+                                     maps:is_key(Path, Result1),
+                          case IsTarget of
+                              true ->
+                                  KWMet = is_keep_while_met_at_insert_time(
+                                            Tree, Path, Node, KeepWhile),
+                                  case KWMet of
+                                      true ->
+                                          {ok, Node1, Result1};
+                                      {false, Reason} ->
+                                          NodeName = case Path of
+                                                         [] -> ?KHEPRI_ROOT_NODE;
+                                                         _  -> lists:last(Path)
+                                                     end,
+                                          Reason1 = ?khepri_error(
+                                                       keep_while_conditions_not_met,
+                                                       #{node_name => NodeName,
+                                                         node_path => Path,
+                                                         keep_while_reason => Reason}),
+                                          {error, Reason1}
+                                  end;
+                              false ->
+                                  {ok, Node1, Result1}
+                          end;
                       Error ->
                           Error
                   end
           end,
     Ret1 = walk_down_the_tree(
-             Tree, PathPattern, TreeOptions, Fun, {undefined, [], #{}}),
+             Tree, PathPattern, TreeOptions, Fun, #{}),
     case Ret1 of
-        {ok, Tree1, AppliedChanges, {updated, ResolvedPath, Ret2}} ->
-            Tree2 = update_keep_while_conds(
-                      Tree1, ResolvedPath, KeepWhile),
-            {ok, Tree2, AppliedChanges, Ret2};
+        {ok, Tree1, AppliedChanges, Ret2} ->
+            Result2 = maps:fold(
+                        fun
+                            (_ResolvedPath, _Props, {error, _} = Err) ->
+                                Err;
+                            (ResolvedPath, _Props, {ok, TAcc}) ->
+                                case does_node_exist(TAcc#tree.root, ResolvedPath) of
+                                    true ->
+                                        PostKW = case is_map(KeepWhile) of
+                                                     true ->
+                                                         AbsKW = to_absolute_keep_while(ResolvedPath, KeepWhile),
+                                                         maps:filter(fun(TP, _) ->
+                                                             not lists:prefix(ResolvedPath, TP) andalso
+                                                             not lists:prefix(TP, ResolvedPath)
+                                                         end, AbsKW);
+                                                     false ->
+                                                         #{}
+                                                 end,
+                                        case are_keep_while_conditions_met(Tree1, PostKW) of
+                                            true ->
+                                                {ok, update_keep_while_conds(
+                                                       TAcc, ResolvedPath, KeepWhile)};
+                                            {false, Reason} ->
+                                                NodeName = case ResolvedPath of
+                                                               [] -> ?KHEPRI_ROOT_NODE;
+                                                               _  -> lists:last(ResolvedPath)
+                                                           end,
+                                                Reason1 = ?khepri_error(
+                                                             keep_while_conditions_not_met,
+                                                             #{node_name => NodeName,
+                                                               node_path => ResolvedPath,
+                                                               keep_while_reason => Reason}),
+                                                {error, Reason1}
+                                        end;
+                                    false ->
+                                        {ok, TAcc}
+                                end
+                        end, {ok, Tree1}, Ret2),
+            case Result2 of
+                {ok, Tree2} -> {ok, Tree2, AppliedChanges, Ret2};
+                Error       -> Error
+            end;
         Error ->
             ?assertMatch({error, _}, Error),
             Error
@@ -1520,7 +1560,22 @@ interrupted_walk_down(
                                       reversed_parent_tree =
                                       ReversedParentTree1,
                                       fun_acc = FunAcc1},
-                    walk_down_the_tree1(Walk1)
+                    case walk_down_the_tree1(Walk1) of
+                        {ok, #walk{tree = Tree2, applied_changes = AC2} = Walk2} ->
+                            case maps:is_key(NodePath, AC2) of
+                                true ->
+                                    {ok, Walk2};
+                                false ->
+                                    KW1 = maps:remove(
+                                            NodePath, Tree2#tree.keep_while_conds),
+                                    Tree3 = update_keep_while_conds_revidx(
+                                              Tree2, NodePath, #{}),
+                                    {ok, Walk2#walk{
+                                           tree = Tree3#tree{keep_while_conds = KW1}}}
+                            end;
+                        Error ->
+                            Error
+                    end
             end;
         Error ->
             Error
@@ -1548,12 +1603,15 @@ walk_back_up_the_tree(
     %% Evaluate keep_while of nodes which depended on ChildName (it is
     %% removed) at the end of walk_back_up_the_tree().
     Path = lists:reverse(WholeReversedPath),
+    AppliedChangesAcc0 = maps:filter(
+                           fun(P, _) -> not lists:prefix(Path, P) end,
+                           AppliedChangesAcc),
     TreeOptions = #{props_to_return => ?INTERNAL_LOOKUP_PROPS_TO_RETURN},
     InitialNodeProps = gather_node_props(
                          maps:get(ChildName, ParentNode#node.child_nodes),
                          TreeOptions),
     AppliedChangesAcc1 = add_change_to_applied_changes(
-                           AppliedChangesAcc, Path,
+                           AppliedChangesAcc0, Path,
                            delete, #{old_node_props => InitialNodeProps}),
 
     %% All children of `Path' are also added recursively to the
@@ -2062,6 +2120,14 @@ remove_expired_nodes1([], Walk) ->
 %% -------------------------------------------------------------------
 %% Conversion between tree versions.
 %% -------------------------------------------------------------------
+
+does_node_exist(_Node, []) ->
+    true;
+does_node_exist(#node{child_nodes = Children}, [Comp | Rest]) ->
+    case Children of
+        #{Comp := Child} -> does_node_exist(Child, Rest);
+        _                -> false
+    end.
 
 convert_tree(Tree, MacVer, MacVer) ->
     Tree;
