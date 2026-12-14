@@ -1439,17 +1439,69 @@ handle_branch(
                 false ->
                     Ret;
                 true ->
-                    Walk3 = Walk2#walk{node = Child,
-                                       path_pattern = WholePathPattern,
-                                       reversed_path =
-                                       [ChildName | ReversedPath],
-                                       reversed_parent_tree = [CurrentNode1]},
-                    walk_down_the_tree1(Walk3)
+                    Child1 = maps:get(ChildName, Children),
+                    OrigGrandChildren = Child#node.child_nodes,
+                    case maps:size(OrigGrandChildren) of
+                        0 ->
+                            Ret;
+                        _ ->
+                            Walk3 = Walk2#walk{node = Child1,
+                                               path_pattern = WholePathPattern,
+                                               reversed_path =
+                                               [ChildName | ReversedPath],
+                                               reversed_parent_tree = [CurrentNode1]},
+                            walk_down_grandchildren(Walk3, OrigGrandChildren)
+                    end
             end;
         {ok, _Walk} ->
             %% The child node is gone, no need to test if the condition
             %% applies to it or recurse.
             Ret;
+        Error ->
+            Error
+    end.
+
+
+walk_down_grandchildren(
+  #walk{node = #node{} = CurrentNode,
+        path_pattern = WholePathPattern,
+        reversed_path = ReversedPath,
+        reversed_parent_tree = ReversedParentTree} = Walk,
+  OrigGrandChildren) ->
+    Ret1 = maps:fold(
+             fun
+                 (GrandChildName, _OldGrandChild,
+                  {ok, #walk{node = #node{child_nodes = CurChildren}} = Walk1}) ->
+                     case CurChildren of
+                         #{GrandChildName := GrandChild} ->
+                             Walk2 = Walk1#walk{
+                                       path_pattern = WholePathPattern,
+                                       reversed_path = ReversedPath},
+                             handle_branch(Walk2, GrandChildName, GrandChild);
+                         _ ->
+                             {ok, Walk1}
+                     end;
+                 (_, _, {ok, _Walk1} = Acc) ->
+                     Acc;
+                 (_, _, Error) ->
+                     Error
+             end, {ok, Walk}, OrigGrandChildren),
+    case Ret1 of
+        {ok, #walk{node = CurrentNode} = Walk2} ->
+            StartingNode = starting_node_in_rev_parent_tree(
+                             ReversedParentTree, CurrentNode),
+            {ok, Walk2#walk{node = StartingNode}};
+        {ok, #walk{node = CurrentNode1} = Walk2} ->
+            CurrentNode2 = case CurrentNode1 of
+                               CurrentNode -> CurrentNode;
+                               delete      -> CurrentNode1;
+                               _           -> squash_version_bumps(
+                                                CurrentNode, CurrentNode1)
+                           end,
+            Walk3 = Walk2#walk{node = CurrentNode2,
+                               reversed_path = ReversedPath,
+                               reversed_parent_tree = ReversedParentTree},
+            walk_back_up_the_tree(Walk3);
         Error ->
             Error
     end.
@@ -1729,6 +1781,14 @@ merge_applied_changes(AppliedChanges1, AppliedChanges2) ->
           (Path, Change, AC1)
             when not is_map_key(Path, AC1) ->
               AC1#{Path => Change};
+
+          (Path, {create, #{new_node_props := NodeProps}}, AC1) ->
+              case AC1 of
+                  #{Path := {delete, #{old_node_props := InitialNodeProps}}} ->
+                      NewChangeAttrs = #{old_node_props => InitialNodeProps,
+                                         new_node_props => NodeProps},
+                      AC1#{Path => {update, NewChangeAttrs}}
+              end;
 
           (Path, {update, #{new_node_props := NodeProps}}, AC1) ->
               case AC1 of
