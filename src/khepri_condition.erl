@@ -603,13 +603,15 @@ is_met(#if_has_sproc{has_sproc = false}, _ChildName, _Child) ->
     true;
 is_met(#if_data_matches{compiled = CompMatchSpec} = Cond,
        _ChildName, #node{payload = #p_data{data = Data}}) ->
-    case term_matches(Data, CompMatchSpec) of
+    CompMatchSpec1 = ensure_compiled_ms(CompMatchSpec, Cond),
+    case term_matches(Data, CompMatchSpec1) of
         true  -> true;
         false -> {false, Cond}
     end;
 is_met(#if_data_matches{compiled = CompMatchSpec} = Cond,
        _ChildName, #{data := Data}) ->
-    case term_matches(Data, CompMatchSpec) of
+    CompMatchSpec1 = ensure_compiled_ms(CompMatchSpec, Cond),
+    case term_matches(Data, CompMatchSpec1) of
         true  -> true;
         false -> {false, Cond}
     end;
@@ -668,6 +670,13 @@ is_met(Cond, _, _) ->
 %%
 %% @private
 %% @hidden
+
+ensure_compiled_ms(CompMatchSpec, #if_data_matches{pattern = Pattern,
+                                                   conditions = Conditions}) ->
+    case ets:is_compiled_ms(CompMatchSpec) of
+        true  -> CompMatchSpec;
+        false -> ets:match_spec_compile([{Pattern, Conditions, [match]}])
+    end.
 
 term_matches(Term, MatchSpec) ->
     case ets:match_spec_run([Term], MatchSpec) of
