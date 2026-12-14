@@ -1274,15 +1274,11 @@ walk_down_the_tree1(
             %% child nodes.
             Ret1 = case SpecificNode of
                        {true, Siblings} ->
-                           %% We know the list of siblings that the pattern can
-                           %% match. Therefore, start from this list to visit
-                           %% specific child tree nodes. This is more efficient
-                           %% than walking the entire children map.
                            lists:foldl(
                              fun
                                  (ChildName,
-                                  {ok, Walk1} = Acc) ->
-                                     case Children of
+                                  {ok, #walk{node = #node{child_nodes = CurChildren}} = Walk1} = Acc) ->
+                                     case CurChildren of
                                          #{ChildName := Child} ->
                                              Walk2 = Walk1#walk{
                                                        path_pattern =
@@ -1294,23 +1290,30 @@ walk_down_the_tree1(
                                          _ ->
                                              Acc
                                      end;
+                                 (_, {ok, _Walk1} = Acc) ->
+                                     Acc;
                                  (_, Error) ->
                                      Error
                              end, Ret0, Siblings);
                        false ->
-                           %% We don't know which child tree nodes could match
-                           %% the pattern. Therefore, we have to walk through
-                           %% the entire children map.
                            maps:fold(
                              fun
-                                 (ChildName, Child,
-                                  {ok, Walk1}) ->
-                                     Walk2 = Walk1#walk{
-                                               path_pattern =
-                                               WholePathPattern,
-                                               reversed_path =
-                                               ReversedPath},
-                                     handle_branch(Walk2, ChildName, Child);
+                                 (ChildName, _OldChild,
+                                  {ok, #walk{node = #node{child_nodes = CurChildren}} = Walk1} = Acc) ->
+                                     case CurChildren of
+                                         #{ChildName := Child} ->
+                                             Walk2 = Walk1#walk{
+                                                       path_pattern =
+                                                       WholePathPattern,
+                                                       reversed_path =
+                                                       ReversedPath},
+                                             handle_branch(
+                                               Walk2, ChildName, Child);
+                                         _ ->
+                                             Acc
+                                     end;
+                                 (_, _, {ok, _Walk1} = Acc) ->
+                                     Acc;
                                  (_, _, Error) ->
                                      Error
                              end, Ret0, Children)
